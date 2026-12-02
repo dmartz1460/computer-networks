@@ -16,6 +16,7 @@ def encode_frame(payload: str) -> bytes:
 
 
 def _read_exact(sock: socket.socket, size: int) -> bytes:
+    """Read exactly *size* bytes, raising EOFError if the peer closes early."""
     chunks = bytearray()
     while len(chunks) < size:
         chunk = sock.recv(size - len(chunks))

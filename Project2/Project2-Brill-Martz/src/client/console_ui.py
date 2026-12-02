@@ -16,6 +16,7 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
+# Display timestamps use fixed UTC-05:00 and do not switch for daylight saving time.
 _EST = timezone(timedelta(hours=-5), "EST")
 
 
@@ -41,7 +42,7 @@ def read_command(
     event_queue: queue.SimpleQueue[dict],
     event_handler: Callable[[dict], None],
 ) -> str:
-    """Read an editable command line while displaying queued events above it."""
+    """Read a command while rendering network events above the active prompt."""
     if not sys.stdin.isatty():
         return input("> ")
     if os.name == "nt":
@@ -54,6 +55,7 @@ def _read_editable_line(
     event_handler: Callable[[dict], None],
     read_key: Callable[[float], str | None],
 ) -> str:
+    """Edit a command locally and redraw it after displaying queued events."""
     prompt = "> "
     buffer: list[str] = []
     cursor = 0
@@ -115,6 +117,7 @@ def _read_editable_line(
 def _render_input(prompt: str, buffer: list[str], cursor: int) -> None:
     text = "".join(buffer)
     sys.stdout.write("\r\x1b[2K" + prompt + text)
+    # ANSI cursor movement uses terminal cells, not Unicode character count.
     cells_after_cursor = sum(_character_width(character) for character in buffer[cursor:])
     if cells_after_cursor:
         sys.stdout.write(f"\x1b[{cells_after_cursor}D")
@@ -161,8 +164,11 @@ def _read_windows_command(
 
 
 def _enable_windows_virtual_terminal() -> Callable[[], None] | None:
+    """Enable ANSI output when supported and return a callback to restore the mode."""
     import ctypes
 
+    standard_output_handle = -11
+    enable_virtual_terminal_processing = 0x0004
     kernel32 = ctypes.windll.kernel32
     kernel32.GetStdHandle.argtypes = [ctypes.c_ulong]
     kernel32.GetStdHandle.restype = ctypes.c_void_p
@@ -170,11 +176,11 @@ def _enable_windows_virtual_terminal() -> Callable[[], None] | None:
     kernel32.GetConsoleMode.restype = ctypes.c_int
     kernel32.SetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.c_uint]
     kernel32.SetConsoleMode.restype = ctypes.c_int
-    output_handle = kernel32.GetStdHandle(-11)
+    output_handle = kernel32.GetStdHandle(standard_output_handle)
     original_mode = ctypes.c_uint()
     if not kernel32.GetConsoleMode(output_handle, ctypes.byref(original_mode)):
         return None
-    enabled_mode = original_mode.value | 0x0004
+    enabled_mode = original_mode.value | enable_virtual_terminal_processing
     if not kernel32.SetConsoleMode(output_handle, enabled_mode):
         return None
     return lambda: kernel32.SetConsoleMode(output_handle, original_mode.value)
@@ -184,6 +190,7 @@ def _read_posix_command(
     event_queue: queue.SimpleQueue[dict],
     event_handler: Callable[[dict], None],
 ) -> str:
+    """Temporarily use cbreak mode so input and queued events can be interleaved."""
     import termios
     import tty
 
@@ -191,11 +198,11 @@ def _read_posix_command(
     original_mode = termios.tcgetattr(input_fd)
 
     def read_key(timeout: float) -> str | None:
-        input_fd = sys.stdin.fileno()
         ready, _, _ = select.select([input_fd], [], [], timeout)
         if not ready:
             return None
         first_byte = os.read(input_fd, 1)
+        # Read the remaining bytes of a UTF-8 character before decoding it.
         character_width = (
             1 if first_byte[0] < 0x80 else
             2 if first_byte[0] & 0xE0 == 0xC0 else
@@ -333,7 +340,6 @@ def show_join(payload: dict) -> None:
 
 def show_left(payload: dict) -> None:
     board = payload.get("board", "?")
-    username = payload.get("username", "?")
     users = payload.get("users", [])
     remaining = ", ".join(users) if users else "(none)"
     print(f"[info] Left '{board}'. Remaining members: {remaining}")
@@ -373,7 +379,7 @@ def show_message_detail(payload: dict) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Event display (called immediately from the receiver thread)
+# Event display (called by the terminal-owning thread)
 # ---------------------------------------------------------------------------
 
 def show_event(event: dict) -> None:

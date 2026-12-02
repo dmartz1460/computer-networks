@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import shlex
 from dataclasses import dataclass
-from typing import List, Optional
 
 
 # ---------------------------------------------------------------------------
@@ -39,7 +38,7 @@ _COMMANDS: dict[str, tuple[int, int, str]] = {
 class ParsedCommand:
     """A successfully parsed user command."""
     name: str           # e.g. "post"
-    args: List[str]     # positional tokens after the command keyword
+    args: list[str]     # positional tokens after the command keyword
 
 
 class CommandError(ValueError):

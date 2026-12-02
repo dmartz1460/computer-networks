@@ -35,7 +35,6 @@ from console_ui import (
     show_event,
     show_groups,
     show_help,
-    show_info,
     show_join,
     show_left,
     show_message_detail,

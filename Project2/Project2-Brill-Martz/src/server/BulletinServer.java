@@ -4,13 +4,22 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
 
-/** Entry point for the bulletin board server. */
+/**
+ * Starts the TCP listener and creates one handler thread for each client.
+ * The server stores its board and session state in memory for this process.
+ */
 public final class BulletinServer {
     public static final int DEFAULT_PORT = 5000;
 
     private BulletinServer() {
     }
 
+    /**
+     * Starts listening until the process is stopped.
+     *
+     * @param args optional {@code --port <1-65535>} argument
+     * @throws IOException if the server socket cannot be opened
+     */
     public static void main(String[] args) throws IOException {
         int port = parsePort(args);
         try (ServerSocket serverSocket = new ServerSocket(port)) {
@@ -39,6 +48,7 @@ public final class BulletinServer {
         }
     }
 
+    /** Parses the optional listen-port argument, or returns the default port. */
     private static int parsePort(String[] args) {
         if (args.length == 0) {
             return DEFAULT_PORT;

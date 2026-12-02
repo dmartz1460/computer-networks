@@ -7,12 +7,18 @@ import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Reads, validates, and dispatches requests for one client connection. */
+/**
+ * Owns the request loop for one client connection.
+ *
+ * Multi-step state changes and their event broadcasts run under the shared
+ * {@link ServerState} monitor so recipients see consistent board snapshots.
+ */
 public final class ClientHandler extends Thread {
     private final Socket socket;
     private final ServerState state;
     private final Session session;
 
+    /** Creates the per-connection session and registers it with shared state. */
     public ClientHandler(Socket socket, ServerState state) throws IOException {
         super("bulletin-client-" + socket.getRemoteSocketAddress());
         this.socket = socket;
@@ -42,6 +48,7 @@ public final class ClientHandler extends Thread {
     }
 
     private void dispatch(String request) throws IOException {
+        // Base64 keeps user text from introducing extra protocol separators.
         String[] fields = request.split("\\|", -1);
         if (fields.length == 0 || fields[0].isEmpty()) {
             sendError("0", "INVALID_COMMAND", "Command is missing");
@@ -214,6 +221,7 @@ public final class ClientHandler extends Thread {
     }
 
     private void joinBoard(Board board, String requestId, String eventType) throws IOException {
+        // Keep membership, the join snapshot, and existing-member notifications atomic.
         synchronized (state) {
             if (board.members().contains(session)) {
                 sendError(requestId, "ALREADY_MEMBER", "Already a member of this board");
@@ -228,6 +236,7 @@ public final class ClientHandler extends Thread {
     }
 
     private void leaveBoard(Board board, String requestId, String eventType) throws IOException {
+        // Remove the leaver before taking the remaining-member snapshot and broadcasting.
         synchronized (state) {
             if (!board.members().contains(session)) {
                 sendError(requestId, "NOT_MEMBER", "You are not a member of that board");
@@ -241,6 +250,7 @@ public final class ClientHandler extends Thread {
 
     private void post(Board board, String encodedSubject, String encodedContent, String requestId)
             throws IOException {
+        // Board authorization, message creation, response, and fanout share one state lock.
         synchronized (state) {
             if (!board.members().contains(session)) {
                 sendError(requestId, "NOT_MEMBER", "You are not a member of that board");
