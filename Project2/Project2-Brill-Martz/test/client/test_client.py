@@ -294,6 +294,18 @@ class TestCommandParser(unittest.TestCase):
 
 class TestClientUserExperience(unittest.TestCase):
 
+    def test_post_date_is_displayed_in_est(self):
+        self.assertEqual(
+            console_ui.format_post_date("2026-12-02T04:28:00.123456789Z"),
+            "12/01/2026, 11:28 PM EST",
+        )
+
+    def test_invalid_post_date_is_labeled(self):
+        self.assertEqual(
+            console_ui.format_post_date("not-a-date"),
+            "not-a-date (invalid timestamp)",
+        )
+
     def test_events_are_displayed_immediately(self):
         client = client_app.BulletinClient()
         output = io.StringIO()

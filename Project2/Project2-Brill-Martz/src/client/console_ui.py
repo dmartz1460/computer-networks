@@ -13,7 +13,10 @@ import select
 import sys
 import time
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from typing import Callable
+
+_EST = timezone(timedelta(hours=-5), "EST")
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +288,19 @@ def show_server_error(payload: dict, hint: str | None = None) -> None:
         print(f"[hint] {hint}", file=sys.stderr)
 
 
+def format_post_date(value: str) -> str:
+    """Render a server UTC timestamp in fixed EST for console display."""
+    if value == "?":
+        return value
+    try:
+        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if timestamp.tzinfo is None:
+            raise ValueError("timestamp has no timezone")
+    except ValueError:
+        return f"{value} (invalid timestamp)"
+    return timestamp.astimezone(_EST).strftime("%m/%d/%Y, %I:%M %p EST")
+
+
 def show_groups(groups: list[dict]) -> None:
     _header("Available Private Groups")
     print("  Use %groupjoin to join a private group; %join joins the separate public board.")
@@ -327,7 +343,7 @@ def show_post_ack(payload: dict) -> None:
     board = payload.get("board", "?")
     mid = payload.get("messageId", "?")
     subject = payload.get("subject", "?")
-    date = payload.get("postDate", "?")
+    date = format_post_date(payload.get("postDate", "?"))
     print(f"[posted] board='{board}' id={mid} subject='{subject}' at {date}")
 
 
@@ -341,7 +357,7 @@ def show_message_summaries(summaries: list[dict]) -> None:
     for msg in summaries:
         mid = str(msg.get("id", "?"))
         sender = str(msg.get("sender", "?"))
-        date = str(msg.get("postDate", "?"))
+        date = format_post_date(str(msg.get("postDate", "?")))
         subject = str(msg.get("subject", "?"))
         print(f"  {mid:<6} {sender:<16} {date:<26} {subject}")
 
@@ -349,7 +365,7 @@ def show_message_summaries(summaries: list[dict]) -> None:
 def show_message_detail(payload: dict) -> None:
     _header(f"Message {payload.get('id', '?')}")
     print(f"  Sender  : {payload.get('sender', '?')}")
-    print(f"  Date    : {payload.get('postDate', '?')}")
+    print(f"  Date    : {format_post_date(payload.get('postDate', '?'))}")
     print(f"  Subject : {payload.get('subject', '?')}")
     print()
     print(f"  {payload.get('content', '')}")
@@ -385,7 +401,7 @@ def show_event(event: dict) -> None:
         mid = event.get("messageId", "?")
         sender = event.get("sender", "?")
         subject = event.get("subject", "?")
-        date = event.get("postDate", "?")
+        date = format_post_date(event.get("postDate", "?"))
         print(f"[new message] board='{board}' id={mid} sender='{sender}' "
               f"subject='{subject}' at {date}")
     elif event_type == "_DISCONNECTED":
