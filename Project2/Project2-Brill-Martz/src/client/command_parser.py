@@ -6,6 +6,7 @@ and raises descriptive errors for missing or malformed inputs.
 
 from __future__ import annotations
 
+import shlex
 from dataclasses import dataclass
 from typing import List, Optional
 
@@ -19,14 +20,14 @@ from typing import List, Optional
 _COMMANDS: dict[str, tuple[int, int, str]] = {
     "connect":      (1, 2, "%connect <host> [port]"),
     "join":         (0, 0, "%join"),
-    "post":         (2, -1, "%post <subject> <content>"),
+    "post":         (2, -1, '%post "<subject>" <content>'),
     "users":        (0, 0, "%users"),
     "leave":        (0, 0, "%leave"),
     "message":      (1, 1, "%message <message-id>"),
     "help":         (0, 0, "%help"),
     "groups":       (0, 0, "%groups"),
     "groupjoin":    (1, 1, "%groupjoin <group-id-or-name>"),
-    "grouppost":    (3, -1, "%grouppost <group-id-or-name> <subject> <content>"),
+    "grouppost":    (3, -1, '%grouppost <group-id-or-name> "<subject>" <content>'),
     "groupusers":   (1, 1, "%groupusers <group-id-or-name>"),
     "groupleave":   (1, 1, "%groupleave <group-id-or-name>"),
     "groupmessage": (2, 2, "%groupmessage <group-id-or-name> <message-id>"),
@@ -51,10 +52,11 @@ def parse(raw: str) -> ParsedCommand:
     Rules:
     - Input must start with '%'.
     - The first token (lowercased) is the command keyword.
-    - For commands with a free-form tail (max_args == -1), the last argument
-      absorbs all remaining tokens joined by spaces so that the split is:
-        %post <subject_word> rest of line is content
-        %grouppost <group> <subject_word> rest of line is content
+    - Quoted tokens can contain spaces. For commands with a free-form content
+      tail, the remaining tokens are joined with spaces. Quote multi-word post
+      subjects to distinguish them from message content:
+        %post "A multi-word subject" rest of line is content
+        %grouppost general "A multi-word subject" rest of line is content
 
     Raises:
         CommandError: for unknown commands or wrong argument counts.
@@ -63,8 +65,9 @@ def parse(raw: str) -> ParsedCommand:
     if not stripped.startswith("%"):
         raise CommandError("Commands must start with '%'")
 
-    tokens = stripped.split()
-    keyword = tokens[0][1:].lower()  # strip '%', lowercase
+    command_parts = stripped.split(None, 1)
+    keyword = command_parts[0][1:].lower()  # strip '%', lowercase
+    remainder = command_parts[1] if len(command_parts) == 2 else ""
 
     spec = _COMMANDS.get(keyword)
     if spec is None:
@@ -74,24 +77,60 @@ def parse(raw: str) -> ParsedCommand:
         )
 
     min_args, max_args, usage = spec
-    args = tokens[1:]  # everything after the keyword
-
     if max_args == -1:
-        # Variable-length tail: the last free-form field absorbs remaining tokens.
-        # Determine how many leading positional args are fixed.
-        # e.g. %post has min_args=2: 1 fixed (subject) + tail (content)
-        #      %grouppost has min_args=3: 2 fixed (group, subject) + tail (content)
+        # Parse only the positional fields before the raw content tail. Keeping
+        # that tail untouched preserves apostrophes and other user-entered text.
         fixed_count = min_args - 1   # all but the last free-form field
-        if len(args) < min_args:
+        leading = []
+        cursor = 0
+        for _ in range(fixed_count):
+            token, cursor = _read_argument(remainder, cursor)
+            if token is None:
+                raise CommandError(f"Too few arguments.  Usage: {usage}")
+            leading.append(token)
+        tail = remainder[cursor:].strip()
+        if not tail:
             raise CommandError(f"Too few arguments.  Usage: {usage}")
-        # Rejoin the tail into a single string for the last argument.
-        leading = args[:fixed_count]
-        tail = " ".join(args[fixed_count:])
         args = leading + [tail]
     else:
+        try:
+            tokens = shlex.split(stripped, posix=True)
+        except ValueError as exc:
+            raise CommandError(f"Invalid quoting: {exc}") from exc
+        args = tokens[1:]
         if len(args) < min_args:
             raise CommandError(f"Too few arguments.  Usage: {usage}")
         if len(args) > max_args:
             raise CommandError(f"Too many arguments.  Usage: {usage}")
 
     return ParsedCommand(name=keyword, args=args)
+
+
+def _read_argument(text: str, start: int) -> tuple[str | None, int]:
+    """Read one positional argument, allowing a quoted value to contain spaces."""
+    cursor = start
+    while cursor < len(text) and text[cursor].isspace():
+        cursor += 1
+    if cursor == len(text):
+        return None, cursor
+
+    quote = text[cursor] if text[cursor] in {"'", '"'} else None
+    if quote is None:
+        end = cursor
+        while end < len(text) and not text[end].isspace():
+            end += 1
+        return text[cursor:end], end
+
+    end = cursor + 1
+    value = []
+    while end < len(text):
+        character = text[end]
+        if character == quote:
+            return "".join(value), end + 1
+        if character == "\\" and end + 1 < len(text) and text[end + 1] == quote:
+            value.append(quote)
+            end += 2
+            continue
+        value.append(character)
+        end += 1
+    raise CommandError("Invalid quoting: unterminated quoted argument")

@@ -20,12 +20,15 @@ Run with:
 """
 
 import base64
+import io
 import struct
 import sys
 import types
 import unittest
 from pathlib import Path
 from io import BytesIO
+from contextlib import redirect_stdout
+from unittest.mock import patch
 
 # ---------------------------------------------------------------------------
 # Path setup – make src/client importable.
@@ -34,6 +37,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT / "src" / "client"))
 
 import command_parser as cp
+import bulletin_client as client_app
+import console_ui
 from protocol_client import (
     _build_frame,
     _read_frame,
@@ -193,6 +198,14 @@ class TestCommandParser(unittest.TestCase):
         self.assertEqual(cmd.args[0], "MySubject")
         self.assertEqual(cmd.args[1], "This is the content of the message")
 
+    def test_post_multi_word_subject_and_content(self):
+        cmd = cp.parse('%post "This is a subject" This is the content')
+        self.assertEqual(cmd.args, ["This is a subject", "This is the content"])
+
+    def test_post_preserves_apostrophes_in_content(self):
+        cmd = cp.parse("%post Status I'm having a good day")
+        self.assertEqual(cmd.args, ["Status", "I'm having a good day"])
+
     def test_post_missing_content_rejected(self):
         with self.assertRaises(cp.CommandError):
             cp.parse("%post OnlySubject")
@@ -226,6 +239,14 @@ class TestCommandParser(unittest.TestCase):
         self.assertEqual(cmd.args[0], "tech")
         self.assertEqual(cmd.args[1], "SubjectLine")
         self.assertEqual(cmd.args[2], "Long content body here")
+
+    def test_grouppost_multi_word_subject_and_content(self):
+        cmd = cp.parse('%grouppost tech "A longer subject" Content with spaces')
+        self.assertEqual(cmd.args, ["tech", "A longer subject", "Content with spaces"])
+
+    def test_grouppost_preserves_apostrophes_in_content(self):
+        cmd = cp.parse("%grouppost tech Update We're meeting today")
+        self.assertEqual(cmd.args, ["tech", "Update", "We're meeting today"])
 
     def test_grouppost_too_few_args_rejected(self):
         with self.assertRaises(cp.CommandError):
@@ -269,6 +290,82 @@ class TestCommandParser(unittest.TestCase):
     def test_leading_trailing_whitespace(self):
         cmd = cp.parse("  %groups  ")
         self.assertEqual(cmd.name, "groups")
+
+
+class TestClientUserExperience(unittest.TestCase):
+
+    def test_events_are_displayed_immediately(self):
+        client = client_app.BulletinClient()
+        output = io.StringIO()
+        keys = iter(list('%post "subject line" body') + ["\r"])
+
+        def read_key(_timeout):
+            key = next(keys)
+            if key == "o":
+                client._on_event({
+                    "type": "MESSAGE_POSTED",
+                    "board": "public",
+                    "messageId": "8",
+                    "sender": "bob",
+                    "subject": "Fresh post",
+                    "postDate": "2026-12-01T22:00:00Z",
+                })
+            return key
+
+        with redirect_stdout(output):
+            command = console_ui._read_editable_line(
+                client._event_queue,
+                client._display_event,
+                read_key,
+            )
+        rendered = output.getvalue()
+        self.assertEqual(command, '%post "subject line" body')
+        self.assertLess(rendered.index("Fresh post"), rendered.rindex("> %post"))
+
+    def test_groups_are_shown_after_registration(self):
+        groups = [{"id": 1, "name": "general"}]
+
+        class FakeProtocolClient:
+            connected = False
+
+            def __init__(self, event_handler):
+                self.requests = []
+
+            def connect(self, host, port):
+                self.connected = True
+
+            def send_request(self, payload):
+                self.requests.append(payload)
+                if payload.startswith("REGISTER|"):
+                    return {"status": "OK", "payload": {"username": "alice"}}
+                if payload == "LIST_GROUPS":
+                    return {"status": "OK", "payload": {"groups": groups}}
+                raise AssertionError("Unexpected request: " + payload)
+
+        with patch.object(client_app, "ProtocolClient", FakeProtocolClient):
+            client = client_app.BulletinClient()
+        with patch("builtins.input", return_value="alice"), \
+                patch.object(client_app, "show_connected") as show_connected, \
+                patch.object(client_app, "show_groups") as show_groups:
+            client._cmd_connect(["localhost"])
+
+        self.assertEqual(client._client.requests[1], "LIST_GROUPS")
+        show_connected.assert_called_once_with("localhost", 5000, "alice")
+        show_groups.assert_called_once_with(groups)
+
+    def test_help_distinguishes_public_join_from_private_groups(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            console_ui.show_help()
+        help_text = output.getvalue()
+        self.assertIn("separate public message board", help_text)
+        self.assertIn("also shown after registration", help_text)
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            console_ui.show_groups([{"id": 1, "name": "general"}])
+        self.assertIn("Available Private Groups", output.getvalue())
+        self.assertIn("%join joins the separate public board", output.getvalue())
 
 
 # ---------------------------------------------------------------------------
