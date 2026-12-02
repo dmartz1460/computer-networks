@@ -15,11 +15,18 @@ import java.nio.charset.StandardCharsets;
  * A frame is a signed, four-byte big-endian length followed by UTF-8 text.
  */
 public final class FrameCodec {
+    /** Maximum UTF-8 payload accepted in a single frame (16 MiB). */
     public static final int MAX_FRAME_SIZE = 16 * 1024 * 1024;
 
     private FrameCodec() {
     }
 
+    /**
+     * Reads one complete frame.
+     *
+     * @return decoded payload, or {@code null} when the peer closes the stream
+     * @throws IOException for invalid lengths, malformed UTF-8, or truncated payloads
+     */
     public static String readFrame(DataInputStream input) throws IOException {
         final int length;
         try {
@@ -45,6 +52,7 @@ public final class FrameCodec {
         }
     }
 
+    /** Writes one UTF-8 payload with a four-byte network-order length prefix. */
     public static void writeFrame(DataOutputStream output, String payload) throws IOException {
         byte[] encoded = payload.getBytes(StandardCharsets.UTF_8);
         if (encoded.length > MAX_FRAME_SIZE) {

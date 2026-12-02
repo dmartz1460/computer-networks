@@ -9,7 +9,7 @@ Usage:
 Then type commands such as:
     %connect localhost 5000
     %join
-    %post Hello World
+    %post "Hello there" This is my message
     %groups
     %groupjoin general
     %exit
@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import queue
 import sys
-import threading
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -29,13 +28,13 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from command_parser import CommandError, ParsedCommand, parse
 from console_ui import (
+    read_command,
     show_connected,
     show_disconnected,
     show_error,
     show_event,
     show_groups,
     show_help,
-    show_info,
     show_join,
     show_left,
     show_message_detail,
@@ -58,30 +57,35 @@ class BulletinClient:
     """Ties together the ProtocolClient, command parser, and console UI."""
 
     def __init__(self) -> None:
-        # Event queue bridges the receiver (background) thread to the UI
-        # so that events are printed without interleaving with user input.
         self._event_queue: queue.SimpleQueue[dict] = queue.SimpleQueue()
         self._client = ProtocolClient(event_handler=self._on_event)
         self._username: str | None = None
+        self._shutting_down = False
 
     # ------------------------------------------------------------------
     # Event callback (called from receiver thread)
     # ------------------------------------------------------------------
 
     def _on_event(self, event: dict) -> None:
-        """Enqueue a push event so the main thread can render it safely."""
+        """Queue push events for display by the terminal-owning thread."""
         self._event_queue.put(event)
 
+    def _display_event(self, event: dict) -> None:
+        """Render a queued event and update connection state if needed."""
+        if event.get("type") == "_DISCONNECTED" and self._shutting_down:
+            return
+        show_event(event)
+        if event.get("type") == "_DISCONNECTED":
+            self._username = None
+
     def _drain_events(self) -> None:
-        """Print any pending events that arrived since the last drain."""
-        while not self._event_queue.empty():
+        """Display events queued while a synchronous request was in progress."""
+        while True:
             try:
                 event = self._event_queue.get_nowait()
-                show_event(event)
-                if event.get("type") == "_DISCONNECTED":
-                    self._username = None
             except queue.Empty:
-                break
+                return
+            self._display_event(event)
 
     # ------------------------------------------------------------------
     # Request helpers
@@ -145,11 +149,13 @@ class BulletinClient:
             if payload is not None:
                 self._username = payload.get("username", username)
                 show_connected(host, port, self._username)
+                self._cmd_groups()
                 return
             # On NAME_TAKEN the error was already printed; loop to re-prompt.
 
     def _cmd_exit(self) -> bool:
         """Send DISCONNECT if registered, close the socket, and return True to quit."""
+        self._shutting_down = True
         if self._client.connected:
             if self._username is not None:
                 self._request("DISCONNECT")
@@ -304,10 +310,8 @@ class BulletinClient:
     def run(self) -> None:
         show_welcome()
         while True:
-            # Print any events that arrived while we were waiting for input.
-            self._drain_events()
             try:
-                raw = input("> ").strip()
+                raw = read_command(self._event_queue, self._display_event).strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 self._cmd_exit()

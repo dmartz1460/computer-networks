@@ -6,7 +6,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-/** Membership and ordered messages for one public or private board. */
+/**
+ * Membership and ordered messages for one public or private board.
+ *
+ * The returned member and message collections are live mutable state. Access
+ * them only while holding the owning {@link ServerState} monitor.
+ */
 public final class Board {
     private final String id;
     private final String name;
@@ -40,10 +45,12 @@ public final class Board {
         return messages;
     }
 
+    /** Returns a copy of the current member list. */
     public List<Session> memberSnapshot() {
         return new ArrayList<>(members);
     }
 
+    /** Returns up to {@code limit} most recent messages in insertion order. */
     public List<Message> recentMessages(int limit) {
         int start = Math.max(0, messages.size() - limit);
         return Collections.unmodifiableList(new ArrayList<>(messages.subList(start, messages.size())));

@@ -5,27 +5,37 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 
-/** Protocol encoding helpers. JSON is serialized here because Java has no standard JSON API. */
+/**
+ * Serializes protocol frames and JSON payloads using only Java's standard library.
+ *
+ * Dynamic JSON strings must pass through {@link #quote(String)} so quotes,
+ * control characters, and backslashes remain valid JSON.
+ */
 public final class Protocol {
     private Protocol() {
     }
 
+    /** Encodes a JSON payload as UTF-8 Base64 for a protocol field. */
     public static String encodePayload(String json) {
         return Base64.getEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8));
     }
 
+    /** Decodes a Base64-encoded UTF-8 user field. */
     public static String decodeBase64(String value) {
         return new String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8);
     }
 
+    /** Builds a direct response that echoes the request ID. */
     public static String response(String requestId, boolean success, String json) {
         return "RESPONSE|" + requestId + "|" + (success ? "OK" : "ERROR") + "|" + encodePayload(json);
     }
 
+    /** Builds an unsolicited event frame. */
     public static String event(String json) {
         return "EVENT|" + encodePayload(json);
     }
 
+    /** Builds the standard JSON error object. */
     public static String error(String code, String message) {
         return object("\"code\":\"" + escape(code) + "\",\"message\":\"" + escape(message) + "\"");
     }
@@ -34,6 +44,7 @@ public final class Protocol {
         return "{" + fields + "}";
     }
 
+    /** Quotes and escapes one JSON string value. */
     public static String quote(String value) {
         return "\"" + escape(value) + "\"";
     }
@@ -96,6 +107,7 @@ public final class Protocol {
                 + ",\"content\":" + quote(message.content()));
     }
 
+    /** Returns the current UTC time as an ISO-8601 string. */
     public static String nowUtc() {
         return Instant.now().toString();
     }

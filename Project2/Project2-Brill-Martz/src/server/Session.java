@@ -6,7 +6,11 @@ import java.net.Socket;
 import java.util.HashSet;
 import java.util.Set;
 
-/** State associated with one connected socket. */
+/**
+ * Per-connection state, including registration, memberships, and serialized output.
+ * Membership state is coordinated by {@link ServerState}; socket writes are
+ * synchronized here so complete frames cannot interleave.
+ */
 public final class Session {
     private final Socket socket;
     private final DataOutputStream output;
@@ -58,6 +62,7 @@ public final class Session {
         disconnected = true;
     }
 
+    /** Writes one complete protocol frame without interleaving other session writes. */
     public synchronized void send(String payload) throws IOException {
         if (disconnected) {
             throw new IOException("Session is disconnected");

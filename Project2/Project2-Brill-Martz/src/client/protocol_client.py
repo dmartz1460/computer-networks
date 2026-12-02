@@ -2,7 +2,8 @@
 
 Handles framing, Base64 encoding/decoding, request IDs, a background receiver
 thread, and a pending-response registry keyed by request ID.  The main thread
-only enqueues outbound frames; it never writes to the socket directly.
+issues requests and writes frames under a lock; the receiver thread reads
+responses and push events from the socket.
 """
 
 import base64
@@ -37,8 +38,8 @@ def _read_exact(sock: socket.socket, size: int) -> bytes:
 
 def _read_frame(sock: socket.socket) -> str:
     """Read one length-prefixed UTF-8 frame and return it as a string."""
-    raw_len = _read_exact(sock, _HEADER_SIZE)
-    length = struct.unpack(">i", raw_len)[0]   # signed big-endian int
+    raw_length = _read_exact(sock, _HEADER_SIZE)
+    length = struct.unpack(">i", raw_length)[0]   # signed big-endian int
     if length < 0 or length > _MAX_FRAME_BYTES:
         raise ValueError(f"Invalid frame length: {length}")
     return _read_exact(sock, length).decode("utf-8")
@@ -78,11 +79,12 @@ def parse_json_payload(b64_payload: str) -> dict:
 class ProtocolClient:
     """Manages the TCP connection, framing, and concurrent receive loop.
 
-    Public interface (called from the main thread only):
+    Public interface (called from the UI thread):
         connect / disconnect / send_request
 
     The receiver thread calls the *event_handler* callback for every
-    unsolicited EVENT frame and resolves pending futures for RESPONSE frames.
+    unsolicited EVENT frame and resolves pending request slots for RESPONSE
+    frames. Request writes are serialized; only the receiver reads from the socket.
     """
 
     def __init__(self, event_handler: Callable[[dict], None]) -> None:
@@ -167,18 +169,18 @@ class ProtocolClient:
         if self._sock is None:
             raise RuntimeError("Not connected")
 
-        # Register the pending slot before sending so we cannot miss a fast reply.
-        rid = self._next_id()
+        # Register before sending so a fast response cannot arrive without a waiter.
+        request_id = self._next_id()
         event = threading.Event()
         with self._pending_lock:
-            self._pending[rid] = event
-            self._results.pop(rid, None)
+            self._pending[request_id] = event
+            self._results.pop(request_id, None)
 
-        # Insert the request ID into the payload at field index 1.
-        # Payload format: "COMMAND|<rid>|..." – but callers pass "COMMAND|..."
-        # so we splice in the ID.
+        # Callers omit the ID; insert it after the command name.
         parts = payload.split("|", 1)
-        framed_payload = parts[0] + "|" + rid + ("|" + parts[1] if len(parts) > 1 else "")
+        framed_payload = (
+            parts[0] + "|" + request_id + ("|" + parts[1] if len(parts) > 1 else "")
+        )
 
         frame = _build_frame(framed_payload)
         with self._send_lock:
@@ -189,13 +191,13 @@ class ProtocolClient:
         # Wait for the receiver thread to populate the result.
         if not event.wait(timeout):
             with self._pending_lock:
-                self._pending.pop(rid, None)
-                self._results.pop(rid, None)
+                self._pending.pop(request_id, None)
+                self._results.pop(request_id, None)
             raise TimeoutError(f"No response received within {timeout}s")
 
         with self._pending_lock:
-            result = self._results.pop(rid, None)
-            self._pending.pop(rid, None)
+            result = self._results.pop(request_id, None)
+            self._pending.pop(request_id, None)
 
         if result is None:
             raise RuntimeError("Disconnected while waiting for a response")
